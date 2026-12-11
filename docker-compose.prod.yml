@@ -1,0 +1,33 @@
+services:
+  mattermost-postgres:
+    image: postgres:15-alpine
+    container_name: mattermost-postgres
+    networks:
+      - mattermost_network
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_POSTGRES_PASSWORD}
+      POSTGRES_DB: mattermost
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  mattermost:
+    image: mattermost/mattermost-team-edition:10.5.0
+    container_name: mattermost
+    networks:
+      - mattermost_network
+    ports:
+      - "8065:8065"
+    environment:
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: "postgres://postgres:${DB_POSTGRES_PASSWORD}@mattermost-postgres:5432/mattermost?sslmode=disable&connect_timeout=10"
+      MM_SERVICESETTINGS_SITEURL: "http://localhost:8065"
+    depends_on:
+      - mattermost-postgres
+
+networks:
+  mattermost_network:
+    external: true
+
+volumes:
+  postgres_data:

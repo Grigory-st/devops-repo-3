@@ -1,0 +1,24 @@
+services:
+  mattermost-mysql:
+    image: mysql:8.0
+    container_name: mattermost-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root_pass_123
+      MYSQL_DATABASE: mattermost
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+  mattermost:
+    image: mattermost/mattermost-team-edition:7.8.0
+    container_name: mattermost
+    ports:
+      - "8065:8065"
+    environment:
+      MM_SQLSETTINGS_DRIVERNAME: mysql
+      MM_SQLSETTINGS_DATASOURCE: "root:root_pass_123@tcp(mattermost-mysql:3306)/mattermost?charset=utf8mb4,utf8&writeTimeout=30s"
+      MM_SERVICESETTINGS_SITEURL: "http://localhost:8065"
+    depends_on:
+      - mattermost-mysql
+
+volumes:
+  mysql_data:
