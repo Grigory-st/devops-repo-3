@@ -36,6 +36,7 @@ jobs:
           $ver = "${{ steps.meta.outputs.version }}"
           $debName = "syspulse_${ver}_amd64.deb"
           $cmd = @"
+          rm -rf pkg $debName
           mkdir -p pkg/DEBIAN pkg/usr/local/bin
           cp dist/syspulse pkg/usr/local/bin/syspulse
           chmod 0755 pkg/usr/local/bin/syspulse
@@ -66,9 +67,10 @@ jobs:
           $debName = "syspulse_${ver}_amd64.deb"
           $url = "http://localhost:8081/repository/syspulse/"
           Write-Host "Uploading $debName to $url"
-          curl.exe -s -S -f -u "${env:NEXUS_USER}:${env:NEXUS_PASSWORD}" -H "Content-Type: multipart/form-data" --data-binary "@$debName" $url
+          curl.exe -s -S -f -u "${env:NEXUS_USER}:${env:NEXUS_PASSWORD}" -H "Content-Type: application/x-debian-package" --data-binary "@$debName" $url
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "Successfully uploaded $debName to Nexus."
+          Write-Host "Waiting 10 seconds for Nexus to rebuild APT metadata..."
+          Start-Sleep -Seconds 10
 
       - name: Verify installation from Nexus via apt in clean Ubuntu
         run: |
