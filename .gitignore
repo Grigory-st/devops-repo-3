@@ -1,6 +1,3 @@
-.env
-node_modules/
-test-report.md
-deployment-logs.txt
-docker-ps.txt
-docker-images.txt
+dist/
+build/
+*.deb
