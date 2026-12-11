@@ -69,19 +69,21 @@ jobs:
           Write-Host "Uploading $debName to $url"
           curl.exe -s -S -f -u "${env:NEXUS_USER}:${env:NEXUS_PASSWORD}" -H "Content-Type: application/x-debian-package" --data-binary "@$debName" $url
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "Waiting 10 seconds for Nexus to rebuild APT metadata..."
-          Start-Sleep -Seconds 10
+          Write-Host "Waiting 15 seconds for Nexus APT metadata rebuild..."
+          Start-Sleep -Seconds 15
 
       - name: Verify installation from Nexus via apt in clean Ubuntu
         run: |
           $ErrorActionPreference = "Stop"
           $nexusHost = "${{ secrets.NEXUS_HOST }}"
-          $ver = "${{ steps.meta.outputs.version }}"
           $testCmd = @"
           set -e
           echo 'deb [trusted=yes] http://${nexusHost}:8081/repository/syspulse/ stable main' > /etc/apt/sources.list.d/syspulse.list
-          apt-get update -qq
-          apt-get install -y syspulse
+          for i in 1 2 3 4 5; do
+            apt-get update -qq && apt-get install -y syspulse && break
+            echo "Metadata still syncing, retrying in 5s..."
+            sleep 5
+          done
           syspulse --version
           syspulse
           "@
