@@ -1,99 +1,65 @@
-name: Build, Publish & Verify DEB Package
+name: Build & Publish syspulse .deb to Nexus (APT)
 
 on:
   push:
     branches: ["release"]
   workflow_dispatch:
 
+env:
+  APT_DIST: stable
+  APT_COMPONENT: main
+
 jobs:
   build-publish-verify:
     runs-on: self-hosted
-    defaults:
-      run:
-        shell: powershell
+
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Extract package version
-        id: meta
-        run: |
-          $line = Select-String -Path "main.go" -Pattern 'Version\s*=\s*"([^"]+)"'
-          $ver = $line.Matches.Groups[1].Value
-          Write-Host "Detected version: $ver"
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
+      # 1. Сборка статического бинарника (в контейнере golang)
       - name: Build static Linux binary
+        shell: powershell
         run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
-          docker run --rm -v "${PWD}:/src" -w /src -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=amd64 golang:1.21-alpine go build -trimpath -ldflags="-s -w" -o dist/syspulse .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          docker run --rm -v "${{ github.workspace }}:/src" -w /src golang:1.21 sh scripts/build.sh
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
+      # 2. Упаковка в .deb (dpkg-deb есть в контейнере golang)
       - name: Package as .deb
+        shell: powershell
         run: |
-          $ErrorActionPreference = "Stop"
-          $ver = "${{ steps.meta.outputs.version }}"
-          $debName = "syspulse_${ver}_amd64.deb"
-          $cmd = @"
-          rm -rf pkg $debName
-          mkdir -p pkg/DEBIAN pkg/usr/local/bin
-          cp dist/syspulse pkg/usr/local/bin/syspulse
-          chmod 0755 pkg/usr/local/bin/syspulse
-          cat << 'EOF' > pkg/DEBIAN/control
-          Package: syspulse
-          Version: $ver
-          Section: utils
-          Priority: optional
-          Architecture: amd64
-          Maintainer: DevOps Student <student@example.com>
-          Description: System pulse monitoring CLI utility
-          EOF
-          dpkg-deb --build --root-owner-group pkg $debName
-          dpkg -I $debName
-          dpkg -c $debName
-          "@
-          $cmdUnix = $cmd -replace "`r`n", "`n"
-          docker run --rm -v "${PWD}:/src" -w /src ubuntu:22.04 bash -c $cmdUnix
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          docker run --rm -e BUILD_NUMBER=${{ github.run_number }} -v "${{ github.workspace }}:/src" -w /src golang:1.21 sh scripts/package.sh
+          if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
 
-      - name: Publish .deb to Nexus APT repository
+      # 3. Публикация в Nexus (APT deploy)
+      - name: Upload .deb to Nexus
+        shell: powershell
         env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
           NEXUS_USER: ${{ secrets.NEXUS_USER }}
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $ver = "${{ steps.meta.outputs.version }}"
-          $debName = "syspulse_${ver}_amd64.deb"
-          $url = "http://localhost:8081/repository/syspulse/"
-          Write-Host "Uploading $debName to $url"
-          curl.exe -s -S -f -u "${env:NEXUS_USER}:${env:NEXUS_PASSWORD}" -H "Content-Type: application/x-debian-package" --data-binary "@$debName" $url
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "Waiting 15 seconds for Nexus APT metadata rebuild..."
-          Start-Sleep -Seconds 15
+          $deb = Get-ChildItem dist\*.deb | Select-Object -First 1
+          curl.exe --fail --silent --show-error --user "${env:NEXUS_USER}:${env:NEXUS_PASSWORD}" -H "Content-Type: multipart/form-data" --data-binary "@$($deb.FullName)" "http://${env:NEXUS_HOST}:8081/repository/syspulse/"
+          if ($LASTEXITCODE -ne 0) { throw "Upload to Nexus failed" }
+          Write-Host "Uploaded $($deb.Name)"
 
-      - name: Verify installation from Nexus via apt in clean Ubuntu
+      # 4. Проверка установки через apt в чистом Ubuntu
+      - name: Verify install via apt in clean Ubuntu
+        shell: powershell
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $nexusHost = "${{ secrets.NEXUS_HOST }}"
-          $testCmd = @"
-          set -e
-          echo 'deb [trusted=yes] http://${nexusHost}:8081/repository/syspulse/ stable main' > /etc/apt/sources.list.d/syspulse.list
-          for i in 1 2 3 4 5; do
-            apt-get update -qq && apt-get install -y syspulse && break
-            echo "Metadata still syncing, retrying in 5s..."
-            sleep 5
-          done
-          syspulse --version
-          syspulse
-          "@
-          $testCmdUnix = $testCmd -replace "`r`n", "`n"
-          docker run --rm --add-host=host.docker.internal:host-gateway ubuntu:22.04 bash -c $testCmdUnix
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ver = (Get-Content dist\version.txt).Trim()
+          $debVer = (Get-Content dist\deb-version.txt).Trim()
+          docker run --rm -e NEXUS_HOST -e APT_DIST -e APT_COMPONENT -e EXPECTED_VERSION=$ver -e DEB_VERSION=$debVer -v "${{ github.workspace }}:/src" ubuntu:22.04 bash /src/scripts/verify.sh
+          if ($LASTEXITCODE -ne 0) { throw "Verification failed" }
 
-      - name: Upload .deb artifact
+      # 5. Артефакт
+      - name: Save .deb as artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: syspulse-deb
-          path: syspulse_*.deb
-          retention-days: 14
+          path: dist/*.deb
+          retention-days: 7
